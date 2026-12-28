@@ -8,6 +8,13 @@ version = "0.1.0"
 name = "rusty_game_console"
 path = "./src/bin/main.rs"
 
+[workspace]
+# Firmware + shared host API live here. WASM games are a separate workspace
+# under `games/` so that building the firmware never tries to compile them for
+# the Xtensa target (and vice versa).
+members = [".", "crates/console-api"]
+resolver = "3"
+
 [dependencies]
 esp-hal = { version = "~1.2.2", features = ["defmt", "esp32", "unstable"] }
 
@@ -72,7 +79,10 @@ tinybmp = "0.6.0"
 serde = { version = "1", default-features = false, features = ["derive"] }
 serde-json-core = "0.6"
 embedded-sdmmc = "0.10.0"
-wasmi = { version = "2.0.0", default-features = false, features = ["validate"] }
+wasmi = { version = "2.0.0", default-features = false, features = [
+    "validate",
+    "portable-dispatch",
+] }
 console-api = { path = "crates/console-api" }
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html
