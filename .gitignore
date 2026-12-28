@@ -1,6 +1,7 @@
 # will have compiled files and executables
 debug/
 target/
+dist/
 assets/
 src/bin/utils/config.rs
 .idea
