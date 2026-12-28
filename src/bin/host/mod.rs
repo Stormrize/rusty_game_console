@@ -7,6 +7,7 @@
 
 pub mod chess_net;
 
+use defmt::info;
 use display_interface::DisplayError;
 use embassy_executor::Spawner;
 use embassy_net::Stack;
@@ -21,7 +22,7 @@ use embedded_graphics::{
 };
 use wasmi::{Caller, Engine, Error, Extern, Linker, Module, Store, TypedFunc};
 
-use crate::game::{Control, GameMeta};
+use crate::game::Control;
 use crate::input::{InputSnapshot, SharedInput};
 
 /// Fuel granted per `init`/`update`/`render` call. Keeps a misbehaving game
@@ -133,6 +134,7 @@ impl HostState {
 }
 
 /// A loaded, instantiated game module.
+#[derive(Clone, Copy)]
 pub struct WasmGame {
     #[allow(dead_code)]
     instance: wasmi::Instance,
@@ -141,8 +143,8 @@ pub struct WasmGame {
     render: TypedFunc<(), ()>,
 }
 
+#[derive(Clone, Copy)]
 pub struct LoadedGame {
-    pub meta: GameMeta,
     pub game: WasmGame,
 }
 
@@ -183,8 +185,9 @@ impl Host {
         })
     }
 
-    pub fn load(&mut self, wasm: &[u8], meta: GameMeta) -> Result<LoadedGame, Error> {
-        let module = Module::new(&self.engine, wasm)?;
+    pub fn load(&mut self, wasm: &[u8]) -> Result<LoadedGame, Error> {
+        let module: Module = Module::new(&self.engine, wasm)?;
+        info!("heap free: {}", esp_alloc::HEAP.free());
         let instance = self
             .linker
             .instantiate_and_start(&mut self.store, &module)?;
@@ -194,7 +197,6 @@ impl Host {
         let render = instance.get_typed_func::<(), ()>(&self.store, "render")?;
 
         Ok(LoadedGame {
-            meta,
             game: WasmGame {
                 instance,
                 init,

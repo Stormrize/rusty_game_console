@@ -669,7 +669,7 @@ fn chess_submit_move(
         data.chess_session,
     );
 
-    let _ = spawner.spawn(
+    spawner.spawn(
         submit_move_task(stack, game, session, from, to, promotion).expect("spawn chess move task"),
     );
     0

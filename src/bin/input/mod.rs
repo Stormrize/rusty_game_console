@@ -89,10 +89,10 @@ impl InputSampler {
     }
 
     pub fn sample(&mut self, raw: RawInput) -> InputSnapshot {
-        let up = raw.joy_y < 850;
-        let down = raw.joy_y > 3200;
-        let left = raw.joy_x < 850;
-        let right = raw.joy_x > 3200;
+        let up = raw.joy_y > 3200;
+        let down = raw.joy_y < 850;
+        let left = raw.joy_x > 3200;
+        let right = raw.joy_x < 850;
 
         let snap = InputSnapshot {
             up,

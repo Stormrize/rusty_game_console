@@ -16,11 +16,11 @@ use defmt::{error, info};
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Timer};
 use embedded_sdmmc::{SdCard, TimeSource, Timestamp, VolumeIdx, VolumeManager};
-use esp_println::{self as _, print};
+use esp_println::{self as _};
 
-use crate::game::{GameMeta, MAX_GAMES};
 use crate::host::Host;
 use crate::input::{InputSampler, Navigation, RawInput};
+use crate::loader::{MAX_WASM_BYTES, read_game_wasm};
 // wifi settings add yours
 use crate::utils::config::*;
 use display_interface_spi::SPIInterface;
@@ -51,6 +51,15 @@ use utils::wifi_status;
 #[panic_handler]
 fn panic(panic_info: &core::panic::PanicInfo) -> ! {
     error!("{}", panic_info);
+    loop {}
+}
+
+// esp-hal routes its own `panic!` through `defmt::panic!`, which logs the
+// message and then calls `_defmt_panic`. The default implementation re-enters
+// `core::panic!()` and produces a confusing second panic from the handler.
+#[defmt::panic_handler]
+fn defmt_panic() -> ! {
+    error!("defmt panic");
     loop {}
 }
 
@@ -121,23 +130,25 @@ async fn main(spawner: Spawner) -> ! {
 
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 98768);
 
+    esp_alloc::heap_allocator!(size: 100 * 1024);
+
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
 
     // spi - display
+    let cs = Output::new(peripherals.GPIO27, Level::Low, OutputConfig::default());
+    let reset = Output::new(peripherals.GPIO25, Level::Low, OutputConfig::default());
+    let dc = Output::new(peripherals.GPIO26, Level::Low, OutputConfig::default());
+
     let spi = Spi::new(
         peripherals.SPI2,
         Config::default()
-            .with_frequency(Rate::from_mhz(30))
+            .with_frequency(Rate::from_mhz(40))
             .with_mode(Mode::_0),
     )
     .unwrap()
-    .with_sck(peripherals.GPIO18)
-    .with_mosi(peripherals.GPIO25);
-
-    let cs = Output::new(peripherals.GPIO22, Level::Low, OutputConfig::default());
-    let dc = Output::new(peripherals.GPIO21, Level::Low, OutputConfig::default());
-    let reset = Output::new(peripherals.GPIO4, Level::Low, OutputConfig::default());
+    .with_mosi(peripherals.GPIO13)
+    .with_sck(peripherals.GPIO14);
 
     let spi_dev = ExclusiveDevice::new_no_delay(spi, cs).unwrap();
 
@@ -153,6 +164,8 @@ async fn main(spawner: Spawner) -> ! {
     .expect("ILI9341 init failed");
 
     // spi - sd card
+    let sd_cs = Output::new(peripherals.GPIO5, Level::High, OutputConfig::default());
+
     let sd_spi = Spi::new(
         peripherals.SPI3,
         Config::default()
@@ -160,11 +173,9 @@ async fn main(spawner: Spawner) -> ! {
             .with_mode(Mode::_0),
     )
     .unwrap()
-    .with_sck(peripherals.GPIO14)
-    .with_mosi(peripherals.GPIO19)
-    .with_miso(peripherals.GPIO32);
-
-    let sd_cs = Output::new(peripherals.GPIO26, Level::High, OutputConfig::default());
+    .with_mosi(peripherals.GPIO18)
+    .with_miso(peripherals.GPIO19)
+    .with_sck(peripherals.GPIO21);
 
     let spi_dev = ExclusiveDevice::new(sd_spi, sd_cs, Delay::new()).unwrap();
     let sd_card = SdCard::new(spi_dev, Delay::new());
@@ -179,6 +190,8 @@ async fn main(spawner: Spawner) -> ! {
         }
     };
     let root_dir = volume0.open_root_dir().unwrap();
+
+    let games = root_dir.open_dir("games").expect("no games folder");
 
     // wifi
     let rng = Rng::new();
@@ -220,7 +233,10 @@ async fn main(spawner: Spawner) -> ! {
 
     // joystick
     let mut adc_config = AdcConfig::new();
-    let mut joy_x = adc_config.enable_pin(peripherals.GPIO34, Attenuation::_11dB);
+    let mut joy_x: esp_hal::analog::adc::AdcPin<
+        esp_hal::peripherals::GPIO34<'_>,
+        esp_hal::peripherals::ADC1<'_>,
+    > = adc_config.enable_pin(peripherals.GPIO34, Attenuation::_11dB);
     let mut joy_y = adc_config.enable_pin(peripherals.GPIO35, Attenuation::_11dB);
     let mut adc1 = Adc::new(peripherals.ADC1, adc_config);
 
@@ -234,7 +250,7 @@ async fn main(spawner: Spawner) -> ! {
         InputConfig::default().with_pull(Pull::Up),
     );
     let menu = Input::new(
-        peripherals.GPIO13,
+        peripherals.GPIO4,
         InputConfig::default().with_pull(Pull::Up),
     );
 
@@ -243,7 +259,6 @@ async fn main(spawner: Spawner) -> ! {
     let mut input_sampler = InputSampler::new();
 
     // The WASM host owns the engine/store and implements the game ABI.
-    //
     let mut wasm = Host::new(
         &mut display,
         &*input_shared,
@@ -255,23 +270,12 @@ async fn main(spawner: Spawner) -> ! {
     .expect("wasm host init");
 
     // Discover games on the SD card, load each module, and build the menu.
-    let discovered = loader::discover(&root_dir).expect("sd discover");
+    let discovered = loader::discover(&games).expect("sd discover");
 
-    let mut metas: heapless::Vec<GameMeta, MAX_GAMES> = heapless::Vec::new();
-    let mut games: heapless::Vec<host::LoadedGame, MAX_GAMES> = heapless::Vec::new();
+    info!("discoverd: {}", &discovered.len());
 
-    for entry in discovered {
-        let meta = entry.meta;
-        let game = wasm
-            .load(entry.wasm.as_slice(), meta.clone())
-            .expect("load wasm");
-        print!("loaded game: {}\n", meta.id);
-        let _ = metas.push(meta);
-        let _ = games.push(game);
-    }
-
+    let mut loaded = None;
     let mut app_state = AppState::Menu;
-    let mut active_index: Option<usize> = None;
     let mut menu_index = 0usize;
     let mut nav = Navigation::new();
     let mut menu_needs_init = true;
@@ -299,13 +303,28 @@ async fn main(spawner: Spawner) -> ! {
                         menu_index = menu_index.saturating_sub(1);
                     }
                     if input.down {
-                        menu_index = (menu_index + 1).min(metas.len().saturating_sub(1));
+                        menu_index = (menu_index + 1).min(discovered.len().saturating_sub(1));
                     }
                 }
 
-                if input.press_select && menu_index < games.len() {
-                    wasm.init(&games[menu_index].game).expect("game init");
-                    active_index = Some(menu_index);
+                if input.press_select && menu_index < discovered.len() {
+                    let manifest = &discovered[menu_index];
+                    info!("manifest found its {}", &manifest.title);
+                    let wasm_byte = match read_game_wasm(&games, manifest, MAX_WASM_BYTES) {
+                        Ok(bytes) => bytes,
+                        Err(e) => {
+                            error!("read wasm '{}' failed: {:?}", manifest.wasm.as_str(), e);
+                            continue;
+                        }
+                    };
+                    info!("bytes read");
+
+                    loaded = Some(wasm.load(wasm_byte.as_slice()).expect("load wasm"));
+                    info!("loaded game");
+
+                    let game = &loaded.unwrap().game;
+
+                    wasm.init(game).expect("game init");
                     app_state = AppState::InGame;
                     continue;
                 }
@@ -316,9 +335,9 @@ async fn main(spawner: Spawner) -> ! {
                     || status != last_wifi_status.as_str()
                 {
                     if menu_needs_init {
-                        init_menu(&mut display, metas.as_slice(), menu_index, status);
+                        init_menu(&mut display, discovered.as_slice(), menu_index, status);
                     } else {
-                        draw_menu_entry(&mut display, metas.as_slice(), menu_index, status);
+                        draw_menu_entry(&mut display, discovered.as_slice(), menu_index, status);
                     }
                     menu_needs_init = false;
                     last_menu_index = menu_index;
@@ -327,24 +346,30 @@ async fn main(spawner: Spawner) -> ! {
                 }
             }
             AppState::InGame => {
-                let Some(index) = active_index else {
-                    app_state = AppState::Menu;
-                    menu_needs_init = true;
+                let Some(loaded) = &loaded else {
                     continue;
                 };
+                let game = &loaded.game;
 
-                let game = &games[index].game;
-                match wasm.update(game).expect("game update") {
-                    crate::game::Control::ExitToMenu => {
-                        active_index = None;
+                match wasm.update(game) {
+                    Ok(crate::game::Control::ExitToMenu) => {
                         app_state = AppState::Menu;
                         menu_needs_init = true;
                         continue;
                     }
-                    crate::game::Control::Continue => {}
+                    Ok(crate::game::Control::Continue) => {}
+                    Err(e) => {
+                        error!("update failed: {}", defmt::Debug2Format(&e));
+                        app_state = AppState::Menu;
+                        menu_needs_init = true;
+                        continue;
+                    }
                 }
-
-                wasm.render(game).expect("game render");
+                if let Err(e) = wasm.render(game) {
+                    error!("render failed: {}", defmt::Debug2Format(&e));
+                    app_state = AppState::Menu;
+                    menu_needs_init = true;
+                }
             }
         }
 
