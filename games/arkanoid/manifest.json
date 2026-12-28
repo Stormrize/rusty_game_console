@@ -1,0 +1,5 @@
+{
+    "id": "arkanoid",
+    "title": "Arkanoid",
+    "wasm": "arkanoid/ARKANOID.WSM"
+}

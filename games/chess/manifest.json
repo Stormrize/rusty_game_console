@@ -1,0 +1,5 @@
+{
+    "id": "chess",
+    "title": "Online Chess",
+    "wasm": "chess/CHESS.WSM"
+}

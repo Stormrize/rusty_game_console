@@ -1,0 +1,21 @@
+# Separate workspace for WASM games.
+#
+# Keeping games out of the firmware workspace means:
+#   * `cargo build` in the repository root builds only the firmware,
+#   * `cargo build` in this directory builds every game for `wasm32`,
+#   * no more "cannot produce cdylib for xtensa-esp32-none-elf" errors.
+[workspace]
+members = ["chess", "snake", "arkanoid", "minesweeper"]
+resolver = "3"
+
+# Profiles must be declared at the workspace root; per-crate `[profile.*]`
+# tables are ignored with a warning.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "debuginfo"

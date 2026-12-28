@@ -1,0 +1,19 @@
+# WASM games are built for wasm32 by default. This config is picked up only
+# when Cargo runs inside `games/`, so the firmware configuration in the
+# repository root stays untouched.
+[build]
+target = "wasm32-unknown-unknown"
+
+[target.wasm32-unknown-unknown]
+rustflags = [
+    "-C",
+    "link-arg=-zstack-size=16384",
+    "-C",
+    "link-arg=--initial-memory=65536",
+    "-C",
+    "link-arg=--max-memory=65536",
+]
+
+[alias]
+# `cargo all` builds every game in release mode.
+all = "build --workspace --release"

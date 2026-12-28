@@ -1,0 +1,5 @@
+{
+    "id": "snake",
+    "title": "Snake",
+    "wasm": "snake/SNAKE.WSM"
+}
